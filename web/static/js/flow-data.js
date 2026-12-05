@@ -189,7 +189,7 @@ const FlowData = {
                     icon: '⏳',
                     desc: '等待用户连续发送多条消息后合并处理，避免逐条回复；其中@AI消息可按模式即时打断、独立绕过或仅洗刷AI自己的At后合并，而普通@别人不应仅因为有At就误打断窗口。',
                     toggle: 'enable_group_wait_window',
-                    keys: ['enable_group_wait_window', 'group_wait_window_timeout_ms',
+                    keys: ['enable_group_wait_window',
                            'group_wait_window_max_extra_messages',
                            'group_wait_window_max_users',
                            'group_wait_window_attention_decay_per_msg',

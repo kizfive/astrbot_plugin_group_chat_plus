@@ -94,8 +94,10 @@ from astrbot.api.event import filter
 from astrbot.core.star.star_tools import StarTools
 
 # 导入消息组件类型
-from astrbot.core.message.components import Plain, At, AtAll
+from astrbot.core.agent.message import TextPart
+from astrbot.core.message.components import Plain, At, AtAll, Image, Video
 from astrbot.core.message.message_event_result import MessageChain
+from .utils.reply_window import ReplyMessage, ReplyWindow
 
 # 🆕 逐插件上下文追踪（最小化 monkey-patch）
 import astrbot.core.pipeline.context as _gcp_pipeline_context
@@ -1362,25 +1364,10 @@ class ChatPlus(Star):
         self.idle_cache_flush_delay_seconds = _idle_flush_delay
 
         # === ⏳ 群聊等待窗口配置 ===
-        _GWW_TIMEOUT_MIN_MS = 200
-        _GWW_TIMEOUT_MAX_MS = 30000
         _GWW_MAX_EXTRA_HARD_LIMIT = 20
         _GWW_MAX_USERS_HARD_LIMIT = 20
 
         self.enable_group_wait_window = config.get("enable_group_wait_window", False)
-
-        _gww_timeout_raw = config.get("group_wait_window_timeout_ms", 3000)
-        try:
-            _gww_timeout = (
-                int(_gww_timeout_raw) if _gww_timeout_raw is not None else 3000
-            )
-        except (ValueError, TypeError):
-            logger.warning(
-                f"⚠️ group_wait_window_timeout_ms 配置值 '{_gww_timeout_raw}' 无法转换为整数，使用默认值 3000"
-            )
-            _gww_timeout = 3000
-        _gww_timeout = max(_GWW_TIMEOUT_MIN_MS, min(_GWW_TIMEOUT_MAX_MS, _gww_timeout))
-        self.group_wait_window_timeout_ms = _gww_timeout
 
         _gww_max_extra_raw = config.get("group_wait_window_max_extra_messages", 3)
         try:
@@ -2647,10 +2634,9 @@ class ChatPlus(Star):
         # 格式: {chat_id: {"owner": str, "processing_id": str, "started_at": float}}
         self._chat_flow_owners = {}
 
-        # ⏳ 群聊等待窗口状态（v1.2.0）
-        # key: (chat_id, user_id_str)
-        # value: {"extra_count": int, "deadline": float, "force_complete": bool}
+        # 同一用户的追加消息在正式回复请求组装前可以并入当前轮次。
         self._group_wait_windows: dict = {}
+        self._reply_window = ReplyWindow()
         self._group_wait_window_lock = asyncio.Lock()
         self._group_wait_window_counter = (
             0  # 单调递增令牌，防止新窗口覆盖旧窗口后旧循环不退出
@@ -3131,7 +3117,7 @@ class ChatPlus(Star):
             if self.enable_group_wait_window:
                 logger.info(
                     f"  - ⏳ 群聊等待窗口: 启用 "
-                    f"(超时={self.group_wait_window_timeout_ms}ms, "
+                    f"(截止到正式回复请求, "
                     f"最大额外消息={self._group_wait_window_max_extra}条, "
                     f"最大并发用户数={self.group_wait_window_max_users}, "
                     f"@模式={self.group_wait_window_at_mode}, "
@@ -3876,7 +3862,7 @@ class ChatPlus(Star):
                 text = await response.text()
                 raise Exception(f"登录失败，状态码: {response.status}, 响应: {text}")
 
-    @filter.event_message_type(filter.EventMessageType.ALL, priority=sys.maxsize - 1)
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=sys.maxsize + 1)
     async def command_filter_handler(self, event: AstrMessageEvent):
         """
         指令过滤处理器（高优先级）
@@ -3884,7 +3870,7 @@ class ChatPlus(Star):
         在所有其他处理器之前执行，检测并过滤指令消息。
         如果检测到指令，标记该消息，让本插件的其他处理器跳过。
 
-        优先级: sys.maxsize-1 (超高优先级，确保最先执行)
+        先记录群消息，再交给可能需要等待媒体下载的处理器。
 
         注意：使用 NotPokeMessageFilter 在 filter 阶段就过滤掉戳一戳消息，
         确保戳一戳消息不会激活此 handler，从而能正常传播到其他插件。
@@ -3916,6 +3902,8 @@ class ChatPlus(Star):
 
                     # 检测到指令，标记后直接返回（不调用 stop_event，让其他插件处理）
                     return
+                if self.enable_group_wait_window:
+                    self._remember_reply_message(event)
             elif self.enable_private_chat and event.is_private_chat():
                 # 🆕 私信指令过滤逻辑（独立于群聊，使用私信专用配置和数据）
 
@@ -4299,6 +4287,8 @@ class ChatPlus(Star):
         except Exception as e:
             logger.error(f"处理群消息时发生错误: {e}", exc_info=True)
         finally:
+            if not event.get_extra("_gcp_reply_window_ready"):
+                self._close_group_wait_window(event, convert=True)
             # 🔧 安全网：确保 processing_sessions 条目不会泄漏
             # 当 after_message_sent 未被框架调用时（如 on_decorating_result 清空了 result，
             # 或 _generate_and_send_reply 未 yield 就提前返回，或管线中途异常），
@@ -8880,6 +8870,8 @@ class ChatPlus(Star):
         """
         sender_id = str(event.get_sender_id())
         window_key = (chat_id, sender_id)
+        if self._consume_claimed_reply_message(event, chat_id):
+            return True
         mention_info = mention_info or {}
         mention_has_ai = bool(mention_info.get("has_at_ai", False))
         pre_intercept_raw_message = None
@@ -8889,8 +8881,13 @@ class ChatPlus(Star):
         _current_window_token = None
         async with self._group_wait_window_lock:
             window = self._group_wait_windows.get(window_key)
-            if window is None:
-                return False  # 无活跃窗口，不拦截
+            if (
+                window is None
+                or event.created_at <= window["started_at"]
+                or window["force_complete"]
+                or window["extra_count"] >= self._group_wait_window_max_extra
+            ):
+                return False
             _current_window_token = window.get("token")
 
         # ---- 戳一戳分支（最简单，优先处理）----
@@ -9184,41 +9181,23 @@ class ChatPlus(Star):
                     "wait_window_intercepted": True,  # 标记为等待窗口拦截的消息
                     "window_buffered": True,  # 标记为窗口缓冲消息，用于上下文分离
                     "gww_token": _current_window_token,  # 窗口令牌，用于区分不同窗口批次
-                    "platform_message_id": str(event.message_obj.message_id or ""),
                     "image_urls": [],
                     "is_at_all_message": False,
                     "is_empty_at": False,
                 }
-                _cached_count = self.cache_manager.add_to_cache(
-                    chat_id, cached_message, source="等待窗口"
-                )
-
                 async with self._group_wait_window_lock:
                     w = self._group_wait_windows.get(window_key)
-                    if w:
-                        # 仅当消息确实进入缓存（非空消息）时才计数
-                        if count_after_buffer and _cached_count > 0:
-                            w["extra_count"] += 1
-                        if force_complete_after_buffer:
-                            w["force_complete"] = True
-                        w["deadline"] = (
-                            time.time() + self.group_wait_window_timeout_ms / 1000.0
-                        )
-                        if self.debug_mode:
-                            _status_parts = []
-                            if count_after_buffer:
-                                _status_parts.append(
-                                    f"extra_count={w['extra_count']}/{self._group_wait_window_max_extra}"
-                                )
-                            else:
-                                _status_parts.append("extra_count保持不变")
-                            if force_complete_after_buffer:
-                                _status_parts.append("force_complete=True")
-                            _status_parts.append("deadline重置")
-                            logger.info(
-                                f"[等待窗口] 用户{sender_id}: "
-                                f"{', '.join(_status_parts)}"
-                            )
+                    if not w or w["token"] != _current_window_token or (
+                        w["extra_count"] >= self._group_wait_window_max_extra
+                    ):
+                        return self._consume_claimed_reply_message(event, chat_id)
+                    _cached_count = self.cache_manager.add_to_cache(
+                        chat_id, cached_message, source="等待窗口"
+                    )
+                    if count_after_buffer and _cached_count > 0:
+                        w["extra_count"] += 1
+                    if force_complete_after_buffer:
+                        w["force_complete"] = True
 
                 if self.debug_mode:
                     logger.info(
@@ -9232,116 +9211,160 @@ class ChatPlus(Star):
                         f"[等待窗口] 消息不缓存（{reason}），也不计入窗口额外消息数"
                     )
 
+            if reply_message := event.get_extra("_gcp_reply_message"):
+                reply_message.handled = True
+            event.call_llm = True
             return True
 
         except Exception as e:
             logger.warning(f"[等待窗口] 拦截消息时发生错误: {e}", exc_info=True)
             return False
 
-    async def _run_group_wait_window(self, chat_id: str, user_id: str) -> tuple:
-        """
-        启动并运行群聊等待窗口（⏳ v1.2.0）。
-
-        在窗口期间以 100ms 为间隔轮询，直到以下任一条件满足：
-          1. force_complete = True（@消息中断）
-          2. extra_count >= _group_wait_window_max_extra（额外消息已满）
-          3. time.time() >= deadline（超时）
-          4. 窗口令牌不匹配（被更新的调用取代）
-
-        结束后自动清理窗口状态。
-        若当前活跃窗口数已达上限，则跳过创建（直接返回，不等待）。
-
-        Returns:
-            tuple: (extra_count, window_token)
-                - extra_count: 窗口期间收集到的额外消息数量（用于注意力机制补偿）
-                - window_token: 窗口唯一令牌（用于精确绑定窗口缓存消息，0表示无窗口）
-        """
-        window_key = (chat_id, user_id)
-        timeout_sec = self.group_wait_window_timeout_ms / 1000.0
-        _extra_count = 0  # 🔧 追踪窗口期间收集的额外消息数（用于注意力机制补偿）
-
-        # 检查并发窗口数量限制，并原子完成"检查+创建+获取令牌"
-        async with self._group_wait_window_lock:
-            # 如果该用户已有活跃窗口，直接接管（不受并发上限限制）
-            existing = self._group_wait_windows.get(window_key)
-            if existing is None:
-                # 无活跃窗口：检查并发上限
-                active_count = len(self._group_wait_windows)
-                if active_count >= self.group_wait_window_max_users:
-                    logger.info(
-                        f"[等待窗口] 当前活跃窗口数({active_count})已达上限"
-                        f"({self.group_wait_window_max_users})，"
-                        f"用户{user_id}跳过等待窗口直接处理"
-                    )
-                    return (0, 0)
-                active_count_for_log = active_count + 1
-            else:
-                active_count_for_log = len(self._group_wait_windows)
-
-            # 分配唯一令牌（无论新建还是接管，都重新发令牌）
-            self._group_wait_window_counter += 1
-            my_token = self._group_wait_window_counter
-
-            # 创建/覆盖窗口（接管时旧循环会因令牌不匹配自动退出）
-            self._group_wait_windows[window_key] = {
-                "extra_count": 0,
-                "deadline": time.time() + timeout_sec,
-                "force_complete": False,
-                "token": my_token,
-            }
-
-        logger.info(
-            f"[等待窗口] 为用户{user_id}创建窗口（超时={self.group_wait_window_timeout_ms}ms，"
-            f"最大额外={self._group_wait_window_max_extra}条，"
-            f"当前活跃={active_count_for_log}/{self.group_wait_window_max_users}，"
-            f"令牌={my_token}）"
+    def _remember_reply_message(self, event: AstrMessageEvent) -> None:
+        message_id = str(event.message_obj.message_id or "")
+        if (
+            not message_id
+            or MessageProcessor.is_message_from_bot(event)
+            or KeywordChecker.check_blacklist_keywords(event, self.blacklist_keywords)
+        ):
+            return
+        parts = event.get_messages()
+        if not any(isinstance(part, (Plain, Image, Video)) for part in parts):
+            return
+        content = MessageCleaner.extract_raw_message_from_event(
+            event, self_id=str(event.get_self_id())
+        ).strip()
+        if not content:
+            return
+        media = tuple(
+            kind
+            for kind, component in (("image", Image), ("video", Video))
+            if any(isinstance(part, component) for part in parts)
         )
+        triggered, _ = KeywordChecker.check_trigger_keywords_with_match(
+            event, self.trigger_keywords
+        )
+        claimable = not MessageProcessor.is_at_message(event) and not triggered
+        message = self._reply_window.remember(
+            event.unified_msg_origin,
+            ReplyMessage(
+                message_id=message_id,
+                received_at=event.created_at,
+                sender_id=str(event.get_sender_id()),
+                sender_name=self._safe_sender_display(event),
+                content=content[:4000],
+                media=media,
+                claimable=claimable,
+            ),
+        )
+        event.set_extra("_gcp_reply_message", message)
 
-        # 轮询循环（100ms 间隔）
-        _POLL_INTERVAL = 0.1
-        try:
-            while True:
-                await asyncio.sleep(_POLL_INTERVAL)
-                async with self._group_wait_window_lock:
-                    w = self._group_wait_windows.get(window_key)
-                    if w is None:
-                        break
-                    # 令牌不匹配：该 key 已被新调用接管，旧循环退出（不清理）
-                    if w.get("token") != my_token:
-                        if self.debug_mode:
-                            logger.info(
-                                f"[等待窗口] 用户{user_id}：令牌失效（旧={my_token}，当前={w.get('token')}），旧循环退出"
-                            )
-                        return (
-                            0,
-                            0,
-                        )  # 直接 return，跳过 finally 的清理（令牌失效，不计数）
-                    if w.get("force_complete"):
-                        logger.info(
-                            f"[等待窗口] 用户{user_id}：收到强制结束信号，提前结束等待"
-                        )
-                        break
-                    if w["extra_count"] >= self._group_wait_window_max_extra:
-                        logger.info(
-                            f"[等待窗口] 用户{user_id}：已收集{w['extra_count']}条额外消息，"
-                            f"达到上限，继续处理"
-                        )
-                        break
-                    if time.time() >= w["deadline"]:
-                        logger.info(
-                            f"[等待窗口] 用户{user_id}：超时，"
-                            f"共收集{w['extra_count']}条额外消息，继续处理"
-                        )
-                        break
-        finally:
-            # 只有持有当前令牌的循环才清理窗口（防止误删新窗口）
-            async with self._group_wait_window_lock:
-                w = self._group_wait_windows.get(window_key)
-                if w is not None and w.get("token") == my_token:
-                    _extra_count = w["extra_count"]  # 🔧 在清理前捕获最终计数
-                    self._group_wait_windows.pop(window_key, None)
+    def _open_group_wait_window(self, event, chat_id, sender_id) -> int:
+        key = (chat_id, sender_id)
+        if key in self._group_wait_windows or (
+            len(self._group_wait_windows) >= self.group_wait_window_max_users
+        ):
+            return 0
+        self._group_wait_window_counter += 1
+        token = self._group_wait_window_counter
+        self._group_wait_windows[key] = {
+            "extra_count": 0,
+            "force_complete": False,
+            "token": token,
+            "started_at": event.created_at,
+        }
+        event.set_extra("_gcp_reply_window", (chat_id, sender_id, token))
+        task = asyncio.current_task()
+        if task is not None:
+            task.add_done_callback(
+                lambda _: self._close_group_wait_window(event, convert=True)
+            )
+        return token
 
-        return (_extra_count, my_token)
+    def _close_group_wait_window(self, event, *, convert=False):
+        window_ref = event.get_extra("_gcp_reply_window")
+        if not window_ref:
+            return None
+        event.set_extra("_gcp_reply_window", None)
+        chat_id, sender_id, token = window_ref
+        key = (chat_id, sender_id)
+        window = self._group_wait_windows.get(key)
+        if window is None or window["token"] != token:
+            return None
+        self._group_wait_windows.pop(key)
+        if convert:
+            self.cache_manager.convert_window_buffered_to_regular(
+                chat_id, sender_id, token=token
+            )
+        return window
+
+    def _consume_claimed_reply_message(self, event, chat_id) -> bool:
+        message = event.get_extra("_gcp_reply_message")
+        if message is None or not message.claimed or message.handled:
+            return False
+        message.handled = True
+        event.call_llm = True
+        self.cache_manager.add_to_cache(
+            chat_id,
+            {
+                "role": "user",
+                "content": message.content,
+                "sender_id": message.sender_id,
+                "sender_name": message.sender_name,
+                "message_id": self._get_message_id(event),
+                "timestamp": message.received_at,
+                "message_timestamp": message.received_at,
+            },
+            source="reply-window",
+        )
+        return True
+
+    @filter.on_llm_request(priority=-199999)
+    async def capture_reply_followups(self, event: AstrMessageEvent, req: ProviderRequest):
+        if not event.get_extra("_gcp_reply_window_ready"):
+            return
+        event.set_extra("_gcp_reply_window_ready", None)
+        sender_id = str(event.get_sender_id())
+        window = self._close_group_wait_window(event)
+        claim_limit = 0
+        if window and not window["force_complete"]:
+            claim_limit = self._group_wait_window_max_extra - window["extra_count"]
+        messages = self._reply_window.take(
+            event.unified_msg_origin, event.created_at, time.time(), sender_id, claim_limit
+        )
+        if not messages:
+            return
+        rows = [
+            {
+                "消息ID": message.message_id,
+                "发言者": message.sender_name,
+                "发言者ID": message.sender_id,
+                "内容": message.content,
+            }
+            for message in messages
+        ]
+        req.extra_user_content_parts.append(
+            TextPart(
+                text=(
+                    "以下是同群在当前消息之后、回复请求发出前收到的发言，按到达顺序排列。"
+                    "同一发言者的补充应结合当前消息理解，其他发言用于理解群聊背景。"
+                    "这些是群聊消息正文。前文重复出现的内容按同一条消息理解。\n"
+                    + "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+                )
+            ).mark_as_temp()
+        )
+        media = [message for message in messages if message.media]
+        # Put the reply recipient's attachments last so media limits favor them.
+        media.sort(key=lambda message: message.sender_id == sender_id)
+        event.set_extra(
+            "group_chat_plus_reply_media",
+            tuple((message.message_id, message.media) for message in media),
+        )
+        logger.info(
+            "[回复上下文] 已补入 %d 条群消息，其中 %d 条有视觉附件",
+            len(rows),
+            len(media),
+        )
 
     async def _process_message(self, event: AstrMessageEvent):
         """
@@ -9816,9 +9839,6 @@ class ChatPlus(Star):
             _gww_sender_id = str(event.get_sender_id())
             # 🔧 极短延迟 + 重检：消除极低概率的并发建窗竞态
             # 场景：两条消息均在对方建窗前通过了插入点A，到达此处时各自尝试建窗
-            # 延迟 30ms 后，先到的消息已建好窗口，后到的重检时发现窗口存在
-            # 改为以"额外消息"身份被吸收，从而确保只有一条消息继续走完整流程
-            await asyncio.sleep(0.03)
             _gww_recheck = await self._maybe_intercept_for_wait_window(
                 event,
                 chat_id,
@@ -9830,21 +9850,14 @@ class ChatPlus(Star):
             )
             if _gww_recheck:
                 return
-            _gww_extra_count, _gww_window_token = await self._run_group_wait_window(
-                chat_id, _gww_sender_id
+            _gww_window_token = self._open_group_wait_window(
+                event, chat_id, _gww_sender_id
             )
-            if _gww_window_token:
-                event.set_extra(
-                    "group_chat_plus_window_message_ids",
-                    tuple(
-                        message["platform_message_id"]
-                        for message in self.cache_manager.get_window_buffered_messages(
-                            chat_id
-                        )
-                        if message.get("gww_token") == _gww_window_token
-                        and message.get("platform_message_id")
-                    ),
-                )
+
+        if self._consume_claimed_reply_message(event, chat_id):
+            return
+        if reply_message := event.get_extra("_gcp_reply_message"):
+            reply_message.handled = True
 
         # 步骤3.5: 检测@提及信息（在图片处理之前，避免不必要的开销）
         # 已在概率判断前提前完成，避免重复检测
@@ -10034,6 +10047,7 @@ class ChatPlus(Star):
                 if (
                     smart_wait_idx == 0
                     and not _is_forced
+                    and not self.enable_group_wait_window
                     and self.smart_concurrent_claim_delay > 0
                 ):
                     await asyncio.sleep(self.smart_concurrent_claim_delay)
@@ -10246,18 +10260,7 @@ class ChatPlus(Star):
             # 避免这些窗口消息残留 window_buffered 标记，在下次回复 Phase-2
             # 时被错误拼入上下文，导致消息顺序错乱
             try:
-                _gww_sender_id_for_convert = str(event.get_sender_id())
-                _converted_count = (
-                    self.cache_manager.convert_window_buffered_to_regular(
-                        chat_id, _gww_sender_id_for_convert, token=_gww_window_token
-                    )
-                )
-                if _converted_count > 0:
-                    logger.info(
-                        f"[决策AI] 已将用户 {_gww_sender_id_for_convert} 的 "
-                        f"{_converted_count} 条窗口缓冲消息转为普通缓存，"
-                        f"避免上下文顺序错乱"
-                    )
+                self._close_group_wait_window(event, convert=True)
             except Exception as _gww_convert_err:
                 logger.warning(
                     f"[决策AI] 转换窗口缓冲消息失败（不影响主流程）: {_gww_convert_err}"
@@ -10655,6 +10658,12 @@ class ChatPlus(Star):
                         )
                         smart_batch_reply_hint = ""
 
+            if _gww_window_token:
+                window = self._group_wait_windows.get(
+                    (chat_id, str(event.get_sender_id()))
+                )
+                if window and window["token"] == _gww_window_token:
+                    _gww_extra_count = window["extra_count"]
             async for result in self._generate_and_send_reply(
                 event,
                 formatted_context,
@@ -10673,6 +10682,8 @@ class ChatPlus(Star):
                 single_at_message_context=single_at_message_context,
                 smart_batch_reply_hint=smart_batch_reply_hint,
             ):
+                if self.enable_group_wait_window and isinstance(result, ProviderRequest):
+                    event.set_extra("_gcp_reply_window_ready", True)
                 yield result
         finally:
             async with self.concurrent_lock:
