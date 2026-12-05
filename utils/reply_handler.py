@@ -334,13 +334,11 @@ class ReplyHandler:
 
             if prompt_mode == "override" and extra_prompt and extra_prompt.strip():
                 # 覆盖模式：用户自定义提示词在前（静态），动态内容在后
-                # 🔧 v1.2.2-hotfix.1: sender_emphasis 提前到 formatted_message 之前，
-                # 让 AI 在阅读历史消息前就明确当前对话对象，避免被历史/窗口缓冲消息干扰
                 full_prompt = (
                     extra_prompt.strip()
-                    + sender_emphasis
                     + "\n\n"
                     + formatted_message
+                    + sender_emphasis
                     + (
                         "\n" + smart_batch_reply_hint_text
                         if smart_batch_reply_hint_text
@@ -362,9 +360,9 @@ class ReplyHandler:
                 # prompt 仅保留动态内容，语义上属于"用户消息"的部分。
                 full_prompt = (
                     "[请严格遵循 system prompt 中的指令进行回复]\n\n"
-                    + sender_emphasis
                     + "\n"
                     + formatted_message
+                    + sender_emphasis
                     + (
                         "\n" + smart_batch_reply_hint_text
                         if smart_batch_reply_hint_text

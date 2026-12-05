@@ -3882,17 +3882,16 @@ class ProactiveChatManager:
                                         )
 
                                 # 🆕 优化：在转换前先截断，防止内存溢出
-                                # 硬上限保护：即使配置为-1，也限制最大500条
                                 HARD_LIMIT = 500
                                 if max_context == -1:
-                                    effective_limit = HARD_LIMIT
+                                    effective_limit = HARD_LIMIT if is_private else -1
                                 elif max_context == 0:
                                     effective_limit = 0
                                 else:
                                     # 预留一些空间给缓存消息合并
                                     effective_limit = min(max_context + 50, HARD_LIMIT)
 
-                                if len(official_history) > effective_limit:
+                                if effective_limit != -1 and len(official_history) > effective_limit:
                                     original_count = len(official_history)
                                     official_history = official_history[
                                         -effective_limit:

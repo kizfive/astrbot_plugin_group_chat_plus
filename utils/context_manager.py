@@ -674,6 +674,13 @@ class ContextManager:
         return ContextManager.custom_storage_max_messages != 0
 
     @staticmethod
+    def _history_read_limit(max_messages: int, is_private: bool) -> int:
+        # The SQLite history query accepts -1 as an unlimited page size.
+        if max_messages == -1:
+            return 500 if is_private else -1
+        return min(max_messages, 500)
+
+    @staticmethod
     def get_history_messages(
         event: AstrMessageEvent, max_messages: int
     ) -> List[AstrBotMessage]:
@@ -734,18 +741,10 @@ class ContextManager:
             if not history_dicts:
                 return []
 
-            # 🆕 优化：在转换为对象之前先截断，减少内存占用
-            # 硬上限保护：即使配置为-1，也限制最大500条，防止内存溢出
-            HARD_LIMIT = 500
-
-            # 计算有效限制
-            if max_messages == -1:
-                effective_limit = HARD_LIMIT
-            else:
-                effective_limit = min(max_messages, HARD_LIMIT)
+            effective_limit = ContextManager._history_read_limit(max_messages, is_private)
 
             # 先在字典层面截断，避免创建过多对象
-            if len(history_dicts) > effective_limit:
+            if effective_limit != -1 and len(history_dicts) > effective_limit:
                 history_dicts = history_dicts[-effective_limit:]
                 if DEBUG_MODE:
                     logger.info(f"历史消息在转换前截断为 {effective_limit} 条")
@@ -762,7 +761,7 @@ class ContextManager:
             if DEBUG_MODE:
                 if max_messages == -1:
                     logger.info(
-                        f"[自定义存储-event] 读取历史消息 {len(history)} 条（硬上限 {HARD_LIMIT}）"
+                        f"[自定义存储-event] 读取历史消息 {len(history)} 条"
                     )
                 else:
                     logger.info(
@@ -836,18 +835,10 @@ class ContextManager:
             if not history_dicts:
                 return []
 
-            # 🆕 优化：在转换为对象之前先截断，减少内存占用
-            # 硬上限保护：即使配置为-1，也限制最大500条，防止内存溢出
-            HARD_LIMIT = 500
-
-            # 计算有效限制
-            if max_messages == -1:
-                effective_limit = HARD_LIMIT
-            else:
-                effective_limit = min(max_messages, HARD_LIMIT)
+            effective_limit = ContextManager._history_read_limit(max_messages, is_private)
 
             # 先在字典层面截断，避免创建过多对象
-            if len(history_dicts) > effective_limit:
+            if effective_limit != -1 and len(history_dicts) > effective_limit:
                 history_dicts = history_dicts[-effective_limit:]
                 if DEBUG_MODE:
                     logger.info(f"历史消息在转换前截断为 {effective_limit} 条")
@@ -864,7 +855,7 @@ class ContextManager:
             if DEBUG_MODE:
                 if max_messages == -1:
                     logger.info(
-                        f"[自定义存储-params] 读取历史消息 {len(history)} 条（硬上限 {HARD_LIMIT}）"
+                        f"[自定义存储-params] 读取历史消息 {len(history)} 条"
                     )
                 else:
                     logger.info(
@@ -999,12 +990,7 @@ class ContextManager:
                 logger.warning("无法获取聊天ID,跳过历史消息提取")
                 return cached_messages or []
 
-            # 硬上限保护
-            HARD_LIMIT = 500
-            if max_messages == -1:
-                effective_limit = HARD_LIMIT
-            else:
-                effective_limit = min(max_messages, HARD_LIMIT)
+            effective_limit = ContextManager._history_read_limit(max_messages, is_private)
 
             history: List[AstrBotMessage] = []
             official_success = False
@@ -1169,7 +1155,7 @@ class ContextManager:
             )
 
             # 截断到有效限制
-            if len(history) > effective_limit:
+            if effective_limit != -1 and len(history) > effective_limit:
                 history = history[-effective_limit:]
 
             logger.info(f"[上下文管理器] 最终获取历史消息 {len(history)} 条")
@@ -1227,12 +1213,7 @@ class ContextManager:
                 logger.warning("无法获取聊天ID,跳过历史消息提取")
                 return cached_messages or []
 
-            # 硬上限保护
-            HARD_LIMIT = 500
-            if max_messages == -1:
-                effective_limit = HARD_LIMIT
-            else:
-                effective_limit = min(max_messages, HARD_LIMIT)
+            effective_limit = ContextManager._history_read_limit(max_messages, is_private)
 
             history: List[AstrBotMessage] = []
             official_success = False
@@ -1384,7 +1365,7 @@ class ContextManager:
                 )
             )
 
-            if len(history) > effective_limit:
+            if effective_limit != -1 and len(history) > effective_limit:
                 history = history[-effective_limit:]
 
             return history
