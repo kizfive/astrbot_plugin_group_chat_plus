@@ -9184,6 +9184,7 @@ class ChatPlus(Star):
                     "wait_window_intercepted": True,  # 标记为等待窗口拦截的消息
                     "window_buffered": True,  # 标记为窗口缓冲消息，用于上下文分离
                     "gww_token": _current_window_token,  # 窗口令牌，用于区分不同窗口批次
+                    "platform_message_id": str(event.message_obj.message_id or ""),
                     "image_urls": [],
                     "is_at_all_message": False,
                     "is_empty_at": False,
@@ -9832,6 +9833,18 @@ class ChatPlus(Star):
             _gww_extra_count, _gww_window_token = await self._run_group_wait_window(
                 chat_id, _gww_sender_id
             )
+            if _gww_window_token:
+                event.set_extra(
+                    "group_chat_plus_window_message_ids",
+                    tuple(
+                        message["platform_message_id"]
+                        for message in self.cache_manager.get_window_buffered_messages(
+                            chat_id
+                        )
+                        if message.get("gww_token") == _gww_window_token
+                        and message.get("platform_message_id")
+                    ),
+                )
 
         # 步骤3.5: 检测@提及信息（在图片处理之前，避免不必要的开销）
         # 已在概率判断前提前完成，避免重复检测
