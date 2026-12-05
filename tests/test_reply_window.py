@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -26,6 +27,16 @@ def test_snapshot_is_ordered_and_only_claims_same_sender():
     window.remember("room-a", forced)
     window.remember("room-b", module.ReplyMessage("other-room", 12, "alice", "Alice", "hi"))
 
+    decision = window.take("room-a", 10, 13, "alice", 0)
+    assert not any(row.claimed for row in decision)
+    decision_rows = [
+        json.loads(line) for line in module.format_followup_rows(decision, "alice").splitlines()
+    ]
+    assert [(row["消息ID"], row["用途"]) for row in decision_rows] == [
+        ("after-decision", "当前发言者的补充"),
+        ("other-person", "群聊背景"),
+    ]
+
     rows = window.take("room-a", 10, 15, "alice", claim_limit=3)
     assert [row.message_id for row in rows] == ["after-decision", "other-person", "forced"]
     assert [row.message_id for row in rows if row.claimed] == ["after-decision"]
@@ -36,4 +47,4 @@ def test_snapshot_is_ordered_and_only_claims_same_sender():
 
 if __name__ == "__main__":
     test_snapshot_is_ordered_and_only_claims_same_sender()
-    print("PASS reply cutoff, ordering, room isolation and same-sender claims")
+    print("PASS decision and reply snapshots, ordering, room isolation and same-sender claims")

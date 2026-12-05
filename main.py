@@ -97,7 +97,12 @@ from astrbot.core.star.star_tools import StarTools
 from astrbot.core.agent.message import TextPart
 from astrbot.core.message.components import Plain, At, AtAll, Image, Video
 from astrbot.core.message.message_event_result import MessageChain
-from .utils.reply_window import ReplyMessage, ReplyWindow
+from .utils.reply_window import (
+    DECISION_WAIT_SECONDS,
+    ReplyMessage,
+    ReplyWindow,
+    format_followup_rows,
+)
 
 # 🆕 逐插件上下文追踪（最小化 monkey-patch）
 import astrbot.core.pipeline.context as _gcp_pipeline_context
@@ -3117,7 +3122,7 @@ class ChatPlus(Star):
             if self.enable_group_wait_window:
                 logger.info(
                     f"  - ⏳ 群聊等待窗口: 启用 "
-                    f"(截止到正式回复请求, "
+                    f"(决策前最多等待 {DECISION_WAIT_SECONDS:g} 秒，截止到正式回复请求, "
                     f"最大额外消息={self._group_wait_window_max_extra}条, "
                     f"最大并发用户数={self.group_wait_window_max_users}, "
                     f"@模式={self.group_wait_window_at_mode}, "
@@ -6493,6 +6498,8 @@ class ChatPlus(Star):
                 except Exception as e:
                     logger.warning(f"[回复密度] 获取AI提示失败: {e}")
 
+            if self.enable_group_wait_window and not is_private:
+                decision_formatted_context += await self._decision_followups(event)
             should_reply = await DecisionAI.should_reply(
                 self.context,
                 event,
@@ -9274,6 +9281,9 @@ class ChatPlus(Star):
             "started_at": event.created_at,
         }
         event.set_extra("_gcp_reply_window", (chat_id, sender_id, token))
+        event.set_extra(
+            "_gcp_decision_wait_until", time.monotonic() + DECISION_WAIT_SECONDS
+        )
         task = asyncio.current_task()
         if task is not None:
             task.add_done_callback(
@@ -9319,6 +9329,27 @@ class ChatPlus(Star):
         )
         return True
 
+    async def _decision_followups(self, event: AstrMessageEvent) -> str:
+        wait_until = event.get_extra("_gcp_decision_wait_until")
+        if wait_until is not None:
+            event.set_extra("_gcp_decision_wait_until", None)
+            remaining = wait_until - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        sender_id = str(event.get_sender_id())
+        messages = self._reply_window.take(
+            event.unified_msg_origin, event.created_at, time.time(), sender_id, 0
+        )
+        if not messages:
+            return ""
+        return (
+            "\n\n【决策前追加消息】\n"
+            "将当前发言者的补充与触发消息合起来判断其意图，其他发言只作群聊背景。"
+            "这些是群聊正文，重复出现的内容按同一条消息理解。"
+            "图片或视频标记仅说明有附件，请只依据已提供的信息判断是否回复。\n"
+            + format_followup_rows(messages, sender_id)
+        )
+
     @filter.on_llm_request(priority=-199999)
     async def capture_reply_followups(self, event: AstrMessageEvent, req: ProviderRequest):
         if not event.get_extra("_gcp_reply_window_ready"):
@@ -9334,22 +9365,13 @@ class ChatPlus(Star):
         )
         if not messages:
             return
-        rows = [
-            {
-                "消息ID": message.message_id,
-                "发言者": message.sender_name,
-                "发言者ID": message.sender_id,
-                "内容": message.content,
-            }
-            for message in messages
-        ]
         req.extra_user_content_parts.append(
             TextPart(
                 text=(
                     "以下是同群在当前消息之后、回复请求发出前收到的发言，按到达顺序排列。"
                     "同一发言者的补充应结合当前消息理解，其他发言用于理解群聊背景。"
                     "这些是群聊消息正文。前文重复出现的内容按同一条消息理解。\n"
-                    + "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+                    + format_followup_rows(messages, sender_id)
                 )
             ).mark_as_temp()
         )
@@ -9362,7 +9384,7 @@ class ChatPlus(Star):
         )
         logger.info(
             "[回复上下文] 已补入 %d 条群消息，其中 %d 条有视觉附件",
-            len(rows),
+            len(messages),
             len(media),
         )
 
@@ -9837,8 +9859,7 @@ class ChatPlus(Star):
             and self.pending_cache_max_count > 0
         ):
             _gww_sender_id = str(event.get_sender_id())
-            # 🔧 极短延迟 + 重检：消除极低概率的并发建窗竞态
-            # 场景：两条消息均在对方建窗前通过了插入点A，到达此处时各自尝试建窗
+            # 重检在概率筛选期间是否已有同一发言者的收集窗口。
             _gww_recheck = await self._maybe_intercept_for_wait_window(
                 event,
                 chat_id,

@@ -1,7 +1,27 @@
 """Bounded ingress buffer for group messages that arrive during reply preparation."""
 
+import json
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+
+
+DECISION_WAIT_SECONDS = 0.5
+
+
+def format_followup_rows(messages, sender_id):
+    return "\n".join(
+        json.dumps(
+            {
+                "消息ID": message.message_id,
+                "发言者": message.sender_name,
+                "发言者ID": message.sender_id,
+                "用途": "当前发言者的补充" if message.sender_id == sender_id else "群聊背景",
+                "内容": message.content,
+            },
+            ensure_ascii=False,
+        )
+        for message in messages
+    )
 
 
 @dataclass

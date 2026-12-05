@@ -390,7 +390,7 @@
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| `enable_group_wait_window` | bool | `false` | 启用回复前消息收集。决策照常启动，组装正式回复请求时加入已经到达的群消息。开启前请先关闭平台的 `empty_mention_waiting` |
+| `enable_group_wait_window` | bool | `false` | 决策前最多等待 0.5 秒收集追加消息，组装正式回复请求时再收集一次。开启前请先关闭平台的 `empty_mention_waiting` |
 | `group_wait_window_max_extra_messages` | int | `3` | 最多额外收集的消息数量 |
 | `group_wait_window_max_users` | int | `5` | 最多同时追踪的发送者数量 |
 | `group_wait_window_attention_decay_per_msg` | float | `0.05` | 窗口内每收到一条消息时注意力衰减量 |

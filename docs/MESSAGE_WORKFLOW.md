@@ -344,7 +344,7 @@ Phase 9 · 回复后处理（概率提升/打字延迟/错别字等）
 
 | 配置项 | 作用 |
 |--------|------|
-| `enable_group_wait_window` | 在正式回复请求组装前收集已到达的群消息 |
+| `enable_group_wait_window` | 决策前最多等待 0.5 秒收集追加消息，组装正式回复请求前再收集 |
 | `group_wait_window_max_extra_messages` | 最多额外收集的消息数 |
 | `group_wait_window_max_users` | 最多同时追踪的用户数 |
 | `group_wait_window_attention_decay_per_msg` | 每收到一条消息时注意力衰减量 |
