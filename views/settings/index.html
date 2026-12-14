@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Group Chat Plus · 群聊管理</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./sections.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand"><span class="logo" data-icon="chat"></span>Group Chat Plus</div>
+      <label class="search"><span data-icon="search"></span>
+        <input id="search" type="search" aria-label="查找设置" placeholder="查找设置" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+      <nav id="nav" aria-label="设置分类"></nav>
+      <select id="mobile" aria-label="设置分类"></select>
+    </aside>
+    <main>
+      <header>
+        <div class="toolbar">
+          <h1 id="title">群聊管理</h1>
+          <div class="actions">
+            <button id="reset" title="重新载入配置" aria-label="重新载入配置" data-icon="reset"></button>
+            <button id="save" disabled class="primary"><span data-icon="check"></span><span id="saveLabel">保存并应用</span></button>
+          </div>
+        </div>
+        <div id="tabs" aria-label="分组"></div>
+        <div id="status" role="status">正在读取配置…</div>
+      </header>
+      <fieldset id="editor" disabled></fieldset>
+    </main>
+  </div>
+  <dialog id="picker" aria-labelledby="pickerTitle">
+    <div class="toolbar">
+      <h2 id="pickerTitle">添加判断模型</h2>
+      <button data-icon="close" aria-label="关闭" id="closePicker"></button>
+    </div>
+    <label class="search"><span data-icon="search"></span>
+      <input id="modelSearch" type="search" placeholder="搜索模型或供应商" aria-label="搜索模型或供应商" autofocus>
+    </label>
+    <div id="candidates"></div>
+  </dialog>
+  <dialog id="discard" aria-labelledby="discardTitle">
+    <form method="dialog">
+      <h2 id="discardTitle">放弃未保存的修改并重新载入？</h2>
+      <div class="actions">
+        <button value="cancel" autofocus>取消</button>
+        <button value="discard" class="primary">放弃修改</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="details" aria-labelledby="dialogTitle">
+    <div class="toolbar"><h2 id="dialogTitle"></h2><button data-icon="close" aria-label="关闭" id="close"></button></div>
+    <p id="helpText"></p>
+    <code id="keyName"></code>
+  </dialog>
+</body>
+</html>

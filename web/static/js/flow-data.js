@@ -522,7 +522,8 @@ const FlowData = {
                         fieldNote: '此项为三处判断型AI共用配置：读空气AI、主动对话判断AI、频率判断AI。修改后会同步影响全部。',
                         keys: ['judgment_reasoning_start_marker', 'judgment_reasoning_end_marker']
                     },
-                    keys: ['decision_ai_provider_id', 'decision_ai_include_persona',
+                    keys: ['decision_ai_provider_id', 'decision_ai_fallback_provider_ids',
+                           'decision_ai_include_persona',
                            'decision_ai_persona_name', 'decision_ai_prompt_mode',
                            'decision_ai_extra_prompt', 'decision_ai_timeout',
                            'enable_decision_ai_reasoning', 'decision_ai_reasoning_log',

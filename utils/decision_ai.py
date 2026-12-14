@@ -19,6 +19,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from astrbot.api.all import *
 from .ai_response_filter import AIResponseFilter
 from .ai_error_formatter import format_ai_error
+from .decision_routes import request_decision
 from ._session_guard import sample_guard
 
 # 详细日志开关（与 main.py 同款方式：单独用 if 控制）
@@ -523,6 +524,7 @@ class DecisionAI:
         # 🆕 判断型AI人格配置
         include_persona: bool = True,
         configured_persona_name: str = "",
+        fallback_ids=(),
     ) -> bool:
         """
         调用AI判断是否应该回复
@@ -553,23 +555,6 @@ class DecisionAI:
                     delattr(event, "_decision_ai_error")
                 except Exception:
                     event._decision_ai_error = False
-            # 获取AI提供商
-            if provider_id:
-                provider = context.get_provider_by_id(provider_id)
-                if not provider:
-                    logger.warning(f"无法找到提供商 {provider_id},使用默认提供商")
-                    provider = context.get_using_provider()
-            else:
-                provider = context.get_using_provider()
-
-            if not provider:
-                logger.error("无法获取AI提供商")
-                try:
-                    event._decision_ai_error = True
-                except Exception:
-                    pass
-                return False
-
             persona_result = await DecisionAI.resolve_judgment_persona(
                 context=context,
                 event=event,
@@ -888,20 +873,13 @@ class DecisionAI:
                 f"正在调用决策AI判断是否回复（当前发送者：{sender_name or '未知'}，ID:{sender_id}）..."
             )
 
-            # 调用AI,添加超时控制
-            async def call_decision_ai():
-                response = await provider.text_chat(
-                    prompt=dynamic_prompt,
-                    contexts=[],
-                    image_urls=image_urls if image_urls else [],
-                    func_tool=None,
-                    system_prompt=combined_system_prompt,  # persona + 静态指令
-                    session_id=event.session_id if hasattr(event, "session_id") else "",
-                )
-                return response.completion_text
-
-            # 使用用户配置的超时时间
-            ai_response = await asyncio.wait_for(call_decision_ai(), timeout=timeout)
+            ai_response = await request_decision(
+                context, provider_id, timeout, fallback_ids=fallback_ids,
+                prompt=dynamic_prompt,
+                image_urls=image_urls,
+                system_prompt=combined_system_prompt,
+                session_id=getattr(event, "session_id", ""),
+            )
 
             # 🆕 统一解析协议：先过滤模型原生思考链，再提取自定义推理块，最后归一化 yes/no
             parse_result = AIResponseFilter.parse_decision_response(
@@ -960,6 +938,7 @@ class DecisionAI:
         include_persona: bool = True,
         configured_persona_name: str = "",
         context_label: str = "通用AI调用",
+        fallback_ids=(),
     ) -> str:
         """
         通用AI调用方法（供其他模块使用）
@@ -977,19 +956,6 @@ class DecisionAI:
             AI的回复文本，失败返回空字符串
         """
         try:
-            # 获取AI提供商
-            if provider_id:
-                provider = context.get_provider_by_id(provider_id)
-                if not provider:
-                    logger.warning(f"无法找到提供商 {provider_id},使用默认提供商")
-                    provider = context.get_using_provider()
-            else:
-                provider = context.get_using_provider()
-
-            if not provider:
-                logger.error("无法获取AI提供商")
-                return ""
-
             persona_result = await DecisionAI.resolve_judgment_persona(
                 context=context,
                 event=event,
@@ -999,20 +965,12 @@ class DecisionAI:
             )
             persona_prompt = persona_result.get("system_prompt", "") or ""
 
-            # 调用AI
-            async def _call_ai():
-                response = await provider.text_chat(
-                    prompt=prompt,
-                    contexts=[],
-                    image_urls=[],
-                    func_tool=None,
-                    system_prompt=persona_prompt,
-                    session_id=event.session_id if hasattr(event, "session_id") else "",
-                )
-                return response.completion_text
-
-            # 使用超时控制
-            ai_response = await asyncio.wait_for(_call_ai(), timeout=timeout)
+            ai_response = await request_decision(
+                context, provider_id, timeout, fallback_ids=fallback_ids,
+                prompt=prompt,
+                system_prompt=persona_prompt,
+                session_id=getattr(event, "session_id", ""),
+            )
 
             # 🆕 v1.1.2: 过滤AI响应中的思考链标记
             ai_response = AIResponseFilter.filter_thinking_chain(ai_response)

@@ -163,6 +163,7 @@ class FrequencyAdjuster:
         recent_messages: str,
         provider_id: str = "",
         timeout: int = 20,
+        fallback_ids=(),
     ) -> Optional[str]:
         """
         使用AI分析发言频率是否合适
@@ -370,6 +371,7 @@ class FrequencyAdjuster:
                 event=event,
                 prompt=prompt,
                 provider_id=provider_id,
+                fallback_ids=fallback_ids,
                 timeout=timeout,
                 prompt_mode="override",
                 include_persona=self.frequency_ai_include_persona,

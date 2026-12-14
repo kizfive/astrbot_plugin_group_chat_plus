@@ -97,6 +97,8 @@ from astrbot.core.star.star_tools import StarTools
 from astrbot.core.agent.message import TextPart
 from astrbot.core.message.components import Plain, At, AtAll, Image, Video
 from astrbot.core.message.message_event_result import MessageChain
+from .utils.decision_routes import model_order
+from .utils.settings_page import SettingsPage
 from .utils.reply_window import (
     DECISION_WAIT_SECONDS,
     ReplyMessage,
@@ -1102,9 +1104,6 @@ class ChatPlus(Star):
             self.probability_duration = 120
 
         # === 决策AI配置 ===
-        self.decision_ai_provider_id = config.get(
-            "decision_ai_provider_id", ""
-        )  # 读空气AI提供商ID
         self.decision_ai_include_persona = config.get(
             "decision_ai_include_persona", True
         )  # 读空气AI默认包含当前会话人格
@@ -2491,6 +2490,9 @@ class ChatPlus(Star):
         # 注意：StarTools.get_data_dir() 会自动检测插件名称
         data_dir = StarTools.get_data_dir()
         self.plugin_data_dir = str(data_dir)
+        self.decision_ai_provider_id, self.decision_fallback_ids = model_order(config, data_dir)
+        if hasattr(context, "register_web_api"):
+            SettingsPage(context, config, data_dir).register()
         ContextManager.init(
             self.plugin_data_dir,
             custom_storage_max_messages=self.custom_storage_max_messages,
@@ -3113,7 +3115,10 @@ class ChatPlus(Star):
 
         if self.debug_mode:
             logger.info("【调试模式】配置详情:")
-            logger.info(f"  - 读空气AI提供商: {self.decision_ai_provider_id or '默认'}")
+            decision_models = " → ".join(
+                (self.decision_ai_provider_id or "默认", *self.decision_fallback_ids)
+            )
+            logger.info(f"  - 读空气AI提供商: {decision_models}")
             logger.info(f"  - 包含时间戳: {self.include_timestamp}")
             logger.info(f"  - 包含发送者信息: {self.include_sender_info}")
             logger.info(f"  - 最大上下文消息数: {self.max_context_messages}")
@@ -6510,6 +6515,7 @@ class ChatPlus(Star):
                 self.decision_ai_prompt_mode,
                 image_urls=image_urls,
                 is_proactive_reply=is_proactive_reply,
+                fallback_ids=self.decision_fallback_ids,
                 config=self.config,
                 include_sender_info=self.include_sender_info,
                 # 🆕 v1.2.0: 新增参数
@@ -8435,6 +8441,7 @@ class ChatPlus(Star):
                             recent_text,
                             self.decision_ai_provider_id,
                             analysis_timeout,
+                            fallback_ids=self.decision_fallback_ids,
                         )
 
                         if decision:

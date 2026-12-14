@@ -202,9 +202,17 @@
     "decision_ai_provider_id": {
         "description": "读空气AI提供商",
         "type": "string",
-        "hint": "用于判断是否回复的AI提供商，留空则使用默认提供商。同时也是主动对话AI预判断、频率动态调整AI使用的提供商",
+        "hint": "用于读空气、主动对话预判断和频率分析。留空使用当前默认模型。",
         "default": "",
         "_special": "select_provider"
+    },
+    "decision_ai_fallback_provider_ids": {
+        "description": "读空气备用模型",
+        "type": "list",
+        "items": {"type": "string"},
+        "_special": "select_providers",
+        "hint": "首选模型调用失败或返回空内容时，按顺序尝试。可在插件的「群聊管理」页面调整顺序。",
+        "default": []
     },
     "judgment_reasoning_start_marker": {
         "description": "🔖 判断型AI共用推理起始符",

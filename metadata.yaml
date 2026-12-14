@@ -6,3 +6,7 @@ version: V1.2.3.hotfix.2 # 插件版本号
 author: Him666233 # 作者
 repo: https://github.com/kizfive/astrbot_plugin_group_chat_plus # 插件的仓库地址
 astrbot_version: ">=4.11.0"
+views:
+  - name: settings
+    target: plugin_page
+    title: 群聊管理

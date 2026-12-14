@@ -36,6 +36,7 @@ from astrbot.core.provider.entities import ProviderRequest
 from astrbot.api.all import AstrBotMessage, MessageType, MessageMember
 
 from .ai_error_formatter import format_ai_error
+from .decision_routes import request_decision
 from .message_processor import MessageProcessor  # 🆕 v1.2.3.hotfix.2
 
 # 🆕 v1.2.0: 导入钩子调用相关模块
@@ -4537,40 +4538,13 @@ class ProactiveChatManager:
                             + judge_persona_prompt
                         )
 
-                    # 获取AI提供商（复用读空气AI的配置）
-                    judge_provider = None
-                    if cls._decision_ai_provider_id:
-                        judge_provider = context.get_provider_by_id(
-                            cls._decision_ai_provider_id
-                        )
-                    if not judge_provider:
-                        judge_provider = context.get_using_provider()
-
-                    if not judge_provider:
-                        logger.warning(
-                            "[主动对话-AI预判断] 未找到可用的AI提供商，跳过本次主动对话"
-                        )
-                        logger.info(
-                            "[主动对话-AI预判断] 无可用AI提供商，跳过本次（不影响打分/概率/冷淡期/沉默计时器机制）"
-                        )
-                        return
-
-                    # 调用AI判断（带超时控制）
                     judge_timeout = cls._proactive_ai_judge_timeout
-
-                    async def _call_judge_ai():
-                        resp = await judge_provider.text_chat(
-                            prompt=judge_full_prompt,
-                            contexts=[],
-                            image_urls=[],
-                            func_tool=None,
-                            system_prompt=judge_system_prompt,
-                            session_id=f"{platform_id}_{chat_id}",
-                        )
-                        return resp.completion_text
-
-                    judge_response = await asyncio.wait_for(
-                        _call_judge_ai(), timeout=judge_timeout
+                    judge_response = await request_decision(
+                        context, cls._decision_ai_provider_id, judge_timeout,
+                        fallback_ids=plugin_instance.decision_fallback_ids,
+                        prompt=judge_full_prompt,
+                        system_prompt=judge_system_prompt,
+                        session_id=f"{platform_id}_{chat_id}",
                     )
 
                     # 🆕 统一解析协议：支持额外推理块提取
