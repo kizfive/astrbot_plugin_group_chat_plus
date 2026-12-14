@@ -900,7 +900,14 @@ class ContextManager:
             msg.platform_name = platform_name
 
             # 处理时间戳
-            if hasattr(history_item, "created_at") and history_item.created_at:
+            caption_timestamp = (
+                content[0].get("visual_context_timestamp")
+                if isinstance(content, list) and content and isinstance(content[0], dict)
+                else None
+            )
+            if isinstance(caption_timestamp, (int, float)):
+                msg.timestamp = int(caption_timestamp)
+            elif hasattr(history_item, "created_at") and history_item.created_at:
                 if isinstance(history_item.created_at, datetime):
                     msg.timestamp = int(history_item.created_at.timestamp())
                 else:

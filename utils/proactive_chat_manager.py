@@ -3212,6 +3212,7 @@ class ProactiveChatManager:
         6. 发送回复
         7. 保存历史（保存系统提示词和AI回复）
         """
+        prepared_memes = None
         try:
             # 动态导入
             from .context_manager import ContextManager
@@ -4743,6 +4744,7 @@ class ProactiveChatManager:
             )
 
             # 🆕 v1.2.0: 尝试创建虚拟 event 并触发钩子
+            virtual_event = None
             try:
                 # 尝试导入钩子调用函数
                 from astrbot.core.pipeline.context_utils import call_event_hook
@@ -4885,15 +4887,38 @@ class ProactiveChatManager:
                 logger.info("[主动对话-输出过滤] 过滤后内容为空，跳过发送")
                 return
 
-            # 🔧 保存原始内容（未添加错字），用于重复检测和缓存
-            original_generated_content = generated_content
+            # 主动发送绕过普通回复的装饰钩子，使用表情包插件的公开联动接口。
+            if "&&" in generated_content and callable(
+                getattr(virtual_event, "send", None)
+            ):
+                meme_metadata = context.get_registered_star("meme_manager")
+                if meme_metadata and meme_metadata.activated:
+                    meme_plugin = meme_metadata.star_cls
+                    prepare_memes = getattr(meme_plugin, "compat_prepare_message", None)
+                    send_prepared_memes = getattr(
+                        meme_plugin, "compat_send_prepared_message", None
+                    )
+                    if callable(prepare_memes) and callable(send_prepared_memes):
+                        prepared_memes = await prepare_memes(
+                            virtual_event, generated_content
+                        )
+                        generated_content = "".join(
+                            component.text
+                            for component in prepared_memes["cleaned_chain"].chain
+                        ).strip()
+                        if not generated_content and not prepared_memes["images"]:
+                            return
+
+            # 保留图片独立回复的去重依据，历史只记录已发送的表情类型。
+            duplicate_content = generated_content or original_generated_content
+            original_generated_content = generated_content or "[表情包]"
 
             # ========== 步骤5.6: 🔄 重复消息检测（必须在错字模拟之前）==========
             # 检查生成的内容是否与最近发送的消息重复
             # 🔧 重要：重复检测只拦截发送，不影响后续流程（临时概率提升等）
             # 🔧 重要：必须基于原始内容检测，不受错字影响
             is_duplicate_blocked = False
-            if cls.check_duplicate_message(chat_key, original_generated_content):
+            if cls.check_duplicate_message(chat_key, duplicate_content):
                 logger.warning(
                     f"🚫 [主动对话] 群{chat_key} - 检测到重复消息，已拦截发送（但后续流程继续执行）"
                 )
@@ -5048,7 +5073,8 @@ class ProactiveChatManager:
                 used_platform = actual_platform_id  # 🔧 修复：使用platform_id
 
                 try:
-                    success = await context.send_message(session_str, message_chain)
+                    if generated_content:
+                        success = await context.send_message(session_str, message_chain)
                 except ValueError as ve:
                     logger.error(
                         f"[主动对话发送] 群{chat_key} - Session格式错误: {ve}, session_str={session_str}",
@@ -5063,7 +5089,7 @@ class ProactiveChatManager:
                     success = False
 
                 # 如果发送失败，尝试所有可用平台
-                if not success and available_platforms:
+                if generated_content and not success and available_platforms:
                     logger.info(
                         f"[主动对话发送] 使用平台 {actual_platform_id} 发送失败，尝试其他可用平台: {available_platforms}"
                     )
@@ -5094,6 +5120,23 @@ class ProactiveChatManager:
                                 )
                             continue
 
+                if (
+                    prepared_memes is not None
+                    and used_platform == actual_platform_id
+                    and (success or not generated_content)
+                ):
+                    prepared, prepared_memes = prepared_memes, None
+                    try:
+                        result = await send_prepared_memes(
+                            virtual_event, prepared, send_text=False
+                        )
+                        sent_images = result["sent_images_count"]
+                        if sent_images:
+                            success = True
+                            logger.info(f"[主动对话发送] 已发送 {sent_images} 张表情包")
+                    except Exception as e:
+                        logger.warning(f"[主动对话发送] 表情包发送失败: {e}", exc_info=True)
+
                 if not success:
                     logger.error(
                         f"[主动对话发送] 群{chat_key} - 消息发送失败（所有平台都尝试失败）: "
@@ -5108,7 +5151,8 @@ class ProactiveChatManager:
 
                 # 🔄 记录已发送的回复（用于后续重复检测）
                 # 🔧 重要：记录原始内容（未添加错字），确保重复检测有效
-                cls.record_proactive_reply(chat_key, original_generated_content)
+                generated_content = generated_content or original_generated_content
+                cls.record_proactive_reply(chat_key, duplicate_content)
             else:
                 # 重复消息被拦截，跳过发送但记录日志
                 if debug_mode:
@@ -5663,6 +5707,14 @@ class ProactiveChatManager:
                 "[主动对话] 发送或保存阶段出错，跳过本次主动对话（不影响打分/概率/冷淡期机制）"
             )
         finally:
+            if prepared_memes is not None:
+                try:
+                    await send_prepared_memes(
+                        virtual_event, prepared_memes, send_text=False, send_images=False
+                    )
+                except Exception:
+                    logger.warning("[主动对话发送] 表情包临时文件清理失败", exc_info=True)
+
             # ========== 🆕 并发保护：清除主动对话处理标记 ==========
             # 🔒 使用锁保护删除操作，避免与并发检测冲突
             if hasattr(plugin_instance, "proactive_processing_sessions") and hasattr(
